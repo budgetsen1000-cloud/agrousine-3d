@@ -82,13 +82,17 @@ export class FactoryScene {
     this.camera.position.copy(DEFAULT_CAMERA_POS);
 
     // Lightweight PBR environment lighting (RoomEnvironment baked once via PMREM)
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.72;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+    try {
+      const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.72;
+      roomEnv.dispose();
+      pmremGenerator.dispose();
+    } catch (err) {
+      console.warn('[FactoryScene] RoomEnvironment fallback:', err);
+    }
 
     // Lightweight lighting: AmbientLight + DirectionalLight
     const ambient = new THREE.AmbientLight(0xfff7ed, 0.65);

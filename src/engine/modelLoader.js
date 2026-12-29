@@ -85,15 +85,40 @@ async function checkGlbExists(url) {
 function normalizeLoadedGlb(root, machineId, targetSize) {
   const wrapper = new THREE.Group();
   const pivot = new THREE.Group();
-  pivot.add(root);
   wrapper.add(pivot);
+
+  // Tune shadows & PBR materials once on root so any modular clones share them
+  root.traverse((obj) => {
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      if (obj.material) {
+        const hasVertexColors = Boolean(obj.geometry?.attributes?.color);
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const tuned = mats.map((origMat) => {
+          const m = hasVertexColors && !origMat.map ? origMat.clone() : origMat;
+          if (m.isMeshStandardMaterial) {
+            if (hasVertexColors && !m.map) {
+              m.vertexColors = true;
+              m.metalness = 0.18;
+              m.roughness = 0.48;
+            }
+            m.envMapIntensity = 0.9;
+            m.needsUpdate = true;
+          }
+          return m;
+        });
+        obj.material = Array.isArray(obj.material) ? tuned : tuned[0];
+      }
+    }
+  });
 
   // Measure raw bounds
   let box = new THREE.Box3().setFromObject(root);
   const rawSize = new THREE.Vector3();
   box.getSize(rawSize);
 
-  // For the conveyor belt (and generator), align the longest horizontal axis along X
+  // Align longest horizontal axis along X for conveyor and generator
   if ((machineId === 'convoyeur' || machineId === 'generateur') && rawSize.z > rawSize.x * 1.15) {
     root.rotation.y = Math.PI / 2;
     root.updateMatrixWorld(true);
@@ -104,18 +129,31 @@ function normalizeLoadedGlb(root, machineId, targetSize) {
   const center = new THREE.Vector3();
   box.getCenter(center);
 
-  // Scale proportionally to fit targetSize; for conveyor, stretch X slightly to span the production line
   if (machineId === 'convoyeur') {
-    const scaleX = targetSize[0] / Math.max(rawSize.x, 0.001);
     const scaleY = targetSize[1] / Math.max(rawSize.y, 0.001);
     const scaleZ = targetSize[2] / Math.max(rawSize.z, 0.001);
     const uniformYZ = Math.min(scaleY, scaleZ);
+    const naturalSegLen = rawSize.x * uniformYZ;
+    const segCount = Math.max(1, Math.round(targetSize[0] / Math.max(naturalSegLen, 0.5)));
+    const segLen = targetSize[0] / segCount;
+    const scaleX = segLen / Math.max(rawSize.x, 0.001);
+
     root.scale.set(scaleX, uniformYZ, uniformYZ);
     root.updateMatrixWorld(true);
     box = new THREE.Box3().setFromObject(root);
     box.getCenter(center);
     root.position.set(-center.x, -box.min.y, -center.z);
+
+    for (let i = 0; i < segCount; i++) {
+      const seg = i === 0 ? root : root.clone(true);
+      const offsetX = -targetSize[0] / 2 + segLen * (i + 0.5);
+      const holder = new THREE.Group();
+      holder.position.x = offsetX;
+      holder.add(seg);
+      pivot.add(holder);
+    }
   } else {
+    pivot.add(root);
     const scale = Math.min(
       targetSize[0] / Math.max(rawSize.x, 0.001),
       targetSize[1] / Math.max(rawSize.y, 0.001),
@@ -127,22 +165,6 @@ function normalizeLoadedGlb(root, machineId, targetSize) {
     box.getCenter(center);
     root.position.set(-center.x, -box.min.y, -center.z);
   }
-
-  root.traverse((obj) => {
-    if (obj.isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-      if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m.isMeshStandardMaterial) {
-            m.envMapIntensity = 0.85;
-            m.needsUpdate = true;
-          }
-        }
-      }
-    }
-  });
 
   const finalBox = new THREE.Box3().setFromObject(pivot);
   const finalSize = new THREE.Vector3();
