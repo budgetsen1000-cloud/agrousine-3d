@@ -80,33 +80,75 @@ async function checkGlbExists(url) {
 }
 
 /**
- * Auto-centers X/Z, rests bottom on y=0, and scales a loaded GLB to targetSize.
+ * Auto-centers X/Z, rests bottom on y=0, aligns orientation, and scales a loaded GLB to targetSize.
  */
-function normalizeLoadedGlb(root, targetSize) {
+function normalizeLoadedGlb(root, machineId, targetSize) {
   const wrapper = new THREE.Group();
-  wrapper.add(root);
+  const pivot = new THREE.Group();
+  pivot.add(root);
+  wrapper.add(pivot);
 
-  const box = new THREE.Box3().setFromObject(root);
-  const size = new THREE.Vector3();
+  // Measure raw bounds
+  let box = new THREE.Box3().setFromObject(root);
+  const rawSize = new THREE.Vector3();
+  box.getSize(rawSize);
+
+  // For the conveyor belt (and generator), align the longest horizontal axis along X
+  if ((machineId === 'convoyeur' || machineId === 'generateur') && rawSize.z > rawSize.x * 1.15) {
+    root.rotation.y = Math.PI / 2;
+    root.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(root);
+    box.getSize(rawSize);
+  }
+
   const center = new THREE.Vector3();
-  box.getSize(size);
   box.getCenter(center);
 
-  const maxAxis = Math.max(size.x, size.y, size.z, 0.001);
-  const targetMax = Math.max(targetSize[0], targetSize[1], targetSize[2]);
-  const scale = targetMax / maxAxis;
-
-  root.scale.multiplyScalar(scale);
-  root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+  // Scale proportionally to fit targetSize; for conveyor, stretch X slightly to span the production line
+  if (machineId === 'convoyeur') {
+    const scaleX = targetSize[0] / Math.max(rawSize.x, 0.001);
+    const scaleY = targetSize[1] / Math.max(rawSize.y, 0.001);
+    const scaleZ = targetSize[2] / Math.max(rawSize.z, 0.001);
+    const uniformYZ = Math.min(scaleY, scaleZ);
+    root.scale.set(scaleX, uniformYZ, uniformYZ);
+    root.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(root);
+    box.getCenter(center);
+    root.position.set(-center.x, -box.min.y, -center.z);
+  } else {
+    const scale = Math.min(
+      targetSize[0] / Math.max(rawSize.x, 0.001),
+      targetSize[1] / Math.max(rawSize.y, 0.001),
+      targetSize[2] / Math.max(rawSize.z, 0.001)
+    );
+    root.scale.multiplyScalar(scale);
+    root.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(root);
+    box.getCenter(center);
+    root.position.set(-center.x, -box.min.y, -center.z);
+  }
 
   root.traverse((obj) => {
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m.isMeshStandardMaterial) {
+            m.envMapIntensity = 0.85;
+            m.needsUpdate = true;
+          }
+        }
+      }
     }
   });
 
-  return wrapper;
+  const finalBox = new THREE.Box3().setFromObject(pivot);
+  const finalSize = new THREE.Vector3();
+  finalBox.getSize(finalSize);
+
+  return { wrapper, pivot, finalSize };
 }
 
 /* ============================================================================
@@ -528,27 +570,44 @@ export async function loadMachineModel(machineId) {
   if (exists) {
     try {
       const gltf = await gltfLoader.loadAsync(spec.modelPath);
-      const group = normalizeLoadedGlb(gltf.scene, spec.targetSize);
-      const beacon = createStatusBeacon(
-        spec.targetSize[0] * 0.35,
-        spec.targetSize[1] + 0.05,
-        spec.targetSize[2] * 0.35
+      const { wrapper, pivot, finalSize } = normalizeLoadedGlb(
+        gltf.scene,
+        machineId,
+        spec.targetSize
       );
-      group.add(beacon.holder);
+      const beacon = createStatusBeacon(
+        machineId === 'convoyeur' ? -finalSize.x * 0.45 : finalSize.x * 0.36,
+        finalSize.y + 0.04,
+        finalSize.z * 0.36
+      );
+      wrapper.add(beacon.holder);
 
       const mixer = gltf.animations?.length ? new THREE.AnimationMixer(gltf.scene) : null;
       if (mixer) {
         gltf.animations.forEach((clip) => mixer.clipAction(clip).play());
       }
 
-      group.userData.machineId = machineId;
+      let phase = 0;
+      wrapper.userData.machineId = machineId;
       return {
         machineId,
-        group,
+        group: wrapper,
         source: 'glb',
         setStatus: beacon.setStatus,
-        animate: (dt, { speed = 1 }) => {
+        animate: (dt, { active = false, speed = 1, overloaded = false }) => {
           if (mixer) mixer.update(dt * speed);
+          if (machineId === 'generateur') {
+            phase += dt * (overloaded ? 22 : 8) * speed;
+            pivot.position.y = Math.sin(phase) * (overloaded ? 0.02 : 0.006);
+          } else if (active && machineId !== 'convoyeur') {
+            phase += dt * 16 * speed;
+            const vib = machineId === 'broyeur' ? 0.022 : 0.015;
+            pivot.position.y = Math.abs(Math.sin(phase)) * vib;
+            pivot.scale.y = 1 + Math.sin(phase * 0.5) * 0.018;
+          } else {
+            pivot.position.y += (0 - pivot.position.y) * Math.min(1, dt * 8);
+            pivot.scale.y += (1 - pivot.scale.y) * Math.min(1, dt * 8);
+          }
         },
       };
     } catch (err) {

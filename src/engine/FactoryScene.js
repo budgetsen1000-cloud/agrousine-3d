@@ -81,11 +81,20 @@ export class FactoryScene {
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.2, 100);
     this.camera.position.copy(DEFAULT_CAMERA_POS);
 
+    // Lightweight PBR environment lighting (RoomEnvironment baked once via PMREM)
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.72;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+
     // Lightweight lighting: AmbientLight + DirectionalLight
-    const ambient = new THREE.AmbientLight(0xfff7ed, 0.85);
+    const ambient = new THREE.AmbientLight(0xfff7ed, 0.65);
     this.scene.add(ambient);
 
-    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.55);
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.45);
     dirLight.position.set(10, 16, 11);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = 1024;
@@ -570,6 +579,7 @@ export class FactoryScene {
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     this.controls.dispose();
+    this.envRenderTarget?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
